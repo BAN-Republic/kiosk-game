@@ -1,83 +1,22 @@
 import "server-only";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { CATS, DAYS, FORECAST, P_MAX, PRIZES, QUOTA, STAGE_COUNT, STAGE_SECONDS, TOTAL_PLAYERS, type CatKey } from "./config";
-import type { AdminView, PersistedState, Settings, StartResponse, StopResponse, Winner } from "./types";
+import { EngineError } from "./errors";
+import { getStore, type Counts, type PlayRec } from "./store";
+import type { AdminView, Settings, StartResponse, StopResponse, Winner } from "./types";
+
+export { EngineError };
 
 /*
- * Kiosk game engine. Runs on ONE server on the venue LAN; every kiosk talks to it.
+ * Kiosk game engine. Every kiosk talks to this server.
  * - Outcomes come from a secure RNG on the server, never from tap timing.
- * - All mutations are synchronous inside a single Node process, so the prize
- *   counter decrement is atomic and can never go past PRIZES.
+ * - The prize counter is decremented atomically in the store, so it never passes PRIZES.
  */
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const STATE_FILE = path.join(DATA_DIR, "state.json");
 /** Allowance for network latency / reel animation after the 10 s timer. */
 const GRACE_MS = 2500;
 /** Client shows a "stage cleared" transition before the next stage starts. */
 const TRANSITION_MS = 1800;
-const PLAY_TTL_MS = 3 * 60_000;
-
-const DEFAULT_SETTINGS: Settings = {
-  mode: "adaptive",
-  fixedStageP: 0.391,
-  eventStart: "2026-12-11",
-  openHour: 10,
-  closeHour: 21,
-  enabled: true,
-};
-
-interface Play {
-  id: string;
-  kioskId: string;
-  day: number;
-  pStage: number;
-  stage: number;
-  deadline: number;
-  done: boolean;
-  createdAt: number;
-}
-
-interface EngineGlobal {
-  state: PersistedState;
-  plays: Map<string, Play>;
-}
-
-function freshState(settings: Settings = DEFAULT_SETTINGS): PersistedState {
-  return {
-    settings: { ...settings },
-    plays: DAYS.map(() => 0),
-    winners: DAYS.map(() => 0),
-    clears: DAYS.map(() => Array(STAGE_COUNT).fill(0)),
-    winnerLog: [],
-  };
-}
-
-function load(): PersistedState {
-  try {
-    const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as PersistedState;
-    return { ...freshState(), ...raw, settings: { ...DEFAULT_SETTINGS, ...raw.settings } };
-  } catch {
-    return freshState();
-  }
-}
-
-function persist() {
-  const g = engine();
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = STATE_FILE + "." + process.pid + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(g.state, null, 2));
-  fs.renameSync(tmp, STATE_FILE);
-}
-
-// Keep one engine across Next.js dev hot-reloads.
-const G = globalThis as unknown as { __hairKiosk?: EngineGlobal };
-function engine(): EngineGlobal {
-  if (!G.__hairKiosk) G.__hairKiosk = { state: load(), plays: new Map() };
-  return G.__hairKiosk;
-}
 
 /* ---------------- helpers ---------------- */
 
@@ -88,26 +27,53 @@ function secureRandom(): number {
 
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 
-export function prizesLeft(): number {
-  return Math.max(0, PRIZES - sum(engine().state.winners));
+function validTimeZone(tz: string) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Venue-local calendar date and hour, independent of the server's own time zone. */
+function venueClock(tz: string, now = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: validTimeZone(tz) ? tz : "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  return {
+    date: Date.UTC(+parts.year, +parts.month - 1, +parts.day),
+    hour: +parts.hour + +parts.minute / 60,
+    label: `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`,
+  };
 }
 
 /** Event day index for "now" (clamped to 0..9) and whether we're inside the event. */
-function dayInfo(now = new Date()): { day: number; inEvent: boolean } {
-  const [y, m, d] = engine().state.settings.eventStart.split("-").map(Number);
-  const start = new Date(y, (m || 1) - 1, d || 1);
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diff = Math.round((today.getTime() - start.getTime()) / 86_400_000);
+function dayInfo(s: Settings): { day: number; inEvent: boolean } {
+  const [y, m, d] = s.eventStart.split("-").map(Number);
+  const start = Date.UTC(y, (m || 1) - 1, d || 1);
+  const diff = Math.round((venueClock(s.timeZone).date - start) / 86_400_000);
   return { day: Math.min(DAYS.length - 1, Math.max(0, diff)), inEvent: diff >= 0 && diff < DAYS.length };
 }
 
 /** Fraction of today's opening hours that has elapsed (0..0.95). */
-function dayFraction(now = new Date()): number {
-  const { openHour, closeHour } = engine().state.settings;
-  const h = now.getHours() + now.getMinutes() / 60;
-  const span = Math.max(1, closeHour - openHour);
-  return Math.min(0.95, Math.max(0, (h - openHour) / span));
+function dayFraction(s: Settings): number {
+  const h = venueClock(s.timeZone).hour;
+  const span = Math.max(1, s.closeHour - s.openHour);
+  return Math.min(0.95, Math.max(0, (h - s.openHour) / span));
 }
+
+const prizesLeftOf = (c: Counts) => Math.max(0, PRIZES - c.awarded);
 
 /**
  * Overall win probability for the next play.
@@ -115,17 +81,16 @@ function dayFraction(now = new Date()): number {
  * Q_rem = cumulative quota up to today (unused quota rolls over) minus winners so far.
  * N̂_rem = forecast remaining players today, blended with the live play count.
  */
-function overallP(day: number): number {
-  const s = engine().state;
-  if (s.settings.mode === "fixed") return Math.pow(s.settings.fixedStageP, STAGE_COUNT);
+function overallP(s: Settings, c: Counts, day: number): number {
+  if (s.mode === "fixed") return Math.pow(s.fixedStageP, STAGE_COUNT);
 
   const cumQuota = sum(QUOTA.slice(0, day + 1));
-  const qRem = Math.min(prizesLeft(), Math.max(0, cumQuota - sum(s.winners.slice(0, day + 1))));
+  const qRem = Math.min(prizesLeftOf(c), Math.max(0, cumQuota - sum(c.winners.slice(0, day + 1))));
   if (qRem <= 0) return 0;
 
   const fc = (TOTAL_PLAYERS * FORECAST[day]) / 100;
-  const j = s.plays[day];
-  const frac = dayFraction();
+  const j = c.plays[day];
+  const frac = dayFraction(s);
   const liveEst = j / Math.max(frac, 0.05);
   const estTotal = (1 - frac) * fc + frac * liveEst;
   const remaining = Math.max(estTotal - j, 1);
@@ -139,11 +104,6 @@ function claimCode(): string {
   return c;
 }
 
-function sweep() {
-  const now = Date.now();
-  for (const [id, p] of engine().plays) if (now - p.createdAt > PLAY_TTL_MS) engine().plays.delete(id);
-}
-
 function wrongImage(target: CatKey): CatKey {
   const others = CATS.filter((c) => c.key !== target);
   return others[randomInt(others.length)].key;
@@ -151,129 +111,123 @@ function wrongImage(target: CatKey): CatKey {
 
 /* ---------------- public API ---------------- */
 
-export class EngineError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
+export async function publicStatus() {
+  const store = getStore();
+  const [s, c] = await Promise.all([store.settings(), store.counts()]);
+  return { enabled: s.enabled, prizesLeft: prizesLeftOf(c), prizesTotal: PRIZES };
 }
 
-export function isEnabled() {
-  return engine().state.settings.enabled;
-}
-
-export function startPlay(kioskId: string): StartResponse {
-  sweep();
-  const g = engine();
-  if (!g.state.settings.enabled) throw new EngineError(503, "Game is paused");
-  const { day } = dayInfo();
-  const pStage = Math.cbrt(overallP(day));
-  const play: Play = {
+export async function startPlay(kioskId: string): Promise<StartResponse> {
+  const store = getStore();
+  const [s, c] = await Promise.all([store.settings(), store.counts()]);
+  if (!s.enabled) throw new EngineError(503, "Game is paused");
+  const { day } = dayInfo(s);
+  const play: PlayRec = {
     id: randomUUID(),
     kioskId: kioskId.slice(0, 40) || "kiosk",
     day,
-    pStage,
+    pStage: Math.cbrt(overallP(s, c, day)),
     stage: 0,
     deadline: Date.now() + STAGE_SECONDS * 1000 + GRACE_MS,
     done: false,
     createdAt: Date.now(),
   };
-  g.plays.set(play.id, play);
-  g.state.plays[day]++;
-  persist();
-  return { playId: play.id, stageSeconds: STAGE_SECONDS, prizesLeft: prizesLeft() };
+  await store.addPlay(play);
+  return { playId: play.id, stageSeconds: STAGE_SECONDS, prizesLeft: prizesLeftOf(c) };
 }
 
-function getPlay(playId: string, stage: number): Play {
-  const p = engine().plays.get(playId);
+/** Loads the play and claims this stage; only one STOP/timeout per stage gets through. */
+async function claimStage(playId: string, stage: number): Promise<PlayRec> {
+  if (!Number.isInteger(stage) || stage < 0 || stage >= STAGE_COUNT) throw new EngineError(400, "Bad stage");
+  const store = getStore();
+  const p = await store.getPlay(playId);
   if (!p || p.done) throw new EngineError(404, "Play not found or already finished");
   if (stage !== p.stage) throw new EngineError(409, "Wrong stage");
+  if (!(await store.lockStage(playId, stage))) throw new EngineError(409, "Stage already played");
   return p;
 }
 
-export function stopStage(playId: string, stage: number): StopResponse {
-  const g = engine();
-  const p = getPlay(playId, stage);
+export async function stopStage(playId: string, stage: number): Promise<StopResponse> {
+  const store = getStore();
+  const p = await claimStage(playId, stage);
   const target = CATS[stage].key;
 
   if (Date.now() > p.deadline) {
-    p.done = true;
+    await store.savePlay({ ...p, done: true });
     return { stage, win: false, landOn: wrongImage(target), finished: true, reason: "late" };
   }
 
   const win = secureRandom() < p.pStage;
   if (!win) {
-    p.done = true;
+    await store.savePlay({ ...p, done: true });
     return { stage, win: false, landOn: wrongImage(target), finished: true, reason: "miss" };
   }
 
-  g.state.clears[p.day][stage]++;
-  p.stage++;
+  await store.addClear(p.day, stage);
 
-  if (p.stage < STAGE_COUNT) {
-    p.deadline = Date.now() + TRANSITION_MS + STAGE_SECONDS * 1000 + GRACE_MS;
-    persist();
+  if (stage + 1 < STAGE_COUNT) {
+    await store.savePlay({
+      ...p,
+      stage: stage + 1,
+      deadline: Date.now() + TRANSITION_MS + STAGE_SECONDS * 1000 + GRACE_MS,
+    });
     return { stage, win: true, landOn: target, finished: false };
   }
 
-  // Final stage cleared: take one prize off the shared counter (atomic in this process).
-  p.done = true;
-  if (prizesLeft() <= 0) {
-    persist();
-    return { stage, win: true, landOn: target, finished: true, soldOut: true };
-  }
+  // Final stage cleared: take one prize off the shared counter (atomic in the store).
+  await store.savePlay({ ...p, stage: STAGE_COUNT, done: true });
   const winner: Winner = { code: claimCode(), kioskId: p.kioskId, day: p.day, at: new Date().toISOString() };
-  g.state.winners[p.day]++;
-  g.state.winnerLog.push(winner);
-  persist();
+  if (!(await store.awardPrize(winner))) return { stage, win: true, landOn: target, finished: true, soldOut: true };
   return { stage, win: true, landOn: target, finished: true, prize: { code: winner.code } };
 }
 
-export function timeoutStage(playId: string, stage: number): StopResponse {
-  const p = getPlay(playId, stage);
-  p.done = true;
+export async function timeoutStage(playId: string, stage: number): Promise<StopResponse> {
+  const p = await claimStage(playId, stage);
+  await getStore().savePlay({ ...p, done: true });
   return { stage, win: false, landOn: wrongImage(CATS[stage].key), finished: true, reason: "timeout" };
 }
 
 /* ---------------- admin ---------------- */
 
-export function adminView(): AdminView {
-  const s = engine().state;
-  const { day, inEvent } = dayInfo();
-  const p = overallP(day);
+export async function adminView(): Promise<AdminView> {
+  const store = getStore();
+  const [s, c, recent] = await Promise.all([store.settings(), store.counts(), store.recentWinners(25)]);
+  const { day, inEvent } = dayInfo(s);
+  const p = overallP(s, c, day);
   return {
-    settings: s.settings,
+    settings: s,
     dayIndex: day,
     dayLabel: DAYS[day],
     inEvent,
-    plays: s.plays,
-    winners: s.winners,
-    clears: s.clears,
+    plays: c.plays,
+    winners: c.winners,
+    clears: c.clears,
     quota: QUOTA,
-    prizesLeft: prizesLeft(),
+    prizesLeft: prizesLeftOf(c),
     currentP: p,
     currentStageP: Math.cbrt(p),
-    recentWinners: s.winnerLog.slice(-25).reverse(),
+    recentWinners: recent,
+    storage: store.kind,
+    venueNow: venueClock(s.timeZone).label,
   };
 }
 
-export function updateSettings(patch: Partial<Settings>): AdminView {
-  const s = engine().state.settings;
+export async function updateSettings(patch: Partial<Settings>): Promise<AdminView> {
+  const store = getStore();
+  const s = await store.settings();
   if (patch.mode === "adaptive" || patch.mode === "fixed") s.mode = patch.mode;
   if (typeof patch.fixedStageP === "number" && patch.fixedStageP >= 0 && patch.fixedStageP <= 1) s.fixedStageP = patch.fixedStageP;
   if (typeof patch.eventStart === "string" && /^\d{4}-\d{2}-\d{2}$/.test(patch.eventStart)) s.eventStart = patch.eventStart;
   if (typeof patch.openHour === "number" && patch.openHour >= 0 && patch.openHour < 24) s.openHour = Math.floor(patch.openHour);
   if (typeof patch.closeHour === "number" && patch.closeHour > 0 && patch.closeHour <= 24) s.closeHour = Math.floor(patch.closeHour);
+  if (typeof patch.timeZone === "string" && validTimeZone(patch.timeZone.trim())) s.timeZone = patch.timeZone.trim();
   if (typeof patch.enabled === "boolean") s.enabled = patch.enabled;
-  persist();
+  await store.saveSettings(s);
   return adminView();
 }
 
-/** Clears all plays, winners and claim codes. Settings are kept. */
-export function resetCounters(): AdminView {
-  const g = engine();
-  g.state = freshState(g.state.settings);
-  g.plays.clear();
-  persist();
+export async function resetCounters(): Promise<AdminView> {
+  await getStore().reset();
   return adminView();
 }
 

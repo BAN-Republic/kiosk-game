@@ -1,17 +1,20 @@
 import type { CatKey } from "./config";
 
 export type Mode = "adaptive" | "fixed";
+export type StorageKind = "file" | "redis";
 
 export interface Settings {
   /** adaptive = time-sliced quota controller; fixed = constant per-stage probability */
   mode: Mode;
   /** Per-stage probability used in fixed mode (0..1). 0.391 ≈ 6% overall. */
   fixedStageP: number;
-  /** First event day, YYYY-MM-DD (local time of the server). */
+  /** First event day, YYYY-MM-DD (in the venue time zone). */
   eventStart: string;
   /** Venue opening hours (24h), used to estimate how much of today has elapsed. */
   openHour: number;
   closeHour: number;
+  /** IANA time zone of the venue, e.g. "Asia/Colombo". Event days and hours use it. */
+  timeZone: string;
   /** When false all kiosks show a "paused" screen. */
   enabled: boolean;
 }
@@ -21,17 +24,6 @@ export interface Winner {
   kioskId: string;
   day: number;
   at: string;
-}
-
-export interface PersistedState {
-  settings: Settings;
-  /** Plays started per event day. */
-  plays: number[];
-  /** Winners per event day. */
-  winners: number[];
-  /** Stage clears per day: [day][stage]. */
-  clears: number[][];
-  winnerLog: Winner[];
 }
 
 export interface StartResponse {
@@ -73,4 +65,7 @@ export interface AdminView {
   currentP: number;
   currentStageP: number;
   recentWinners: Winner[];
+  storage: StorageKind;
+  /** Venue-local date and time as the server sees it. */
+  venueNow: string;
 }
