@@ -1,115 +1,62 @@
 # Hair Challenge · Kiosk Game
 
 Walk-up kiosk game built from `Hair Challenge Game (2).html`.
-Built with Next.js 15 (App Router), React 19, TypeScript and Tailwind CSS v4.
+Built with Next.js, React, TypeScript and Tailwind CSS.
 
-Each player plays 3 image-reel stages (**Hair Fall → Damage → Dullness**), with 10 seconds per stage.
-Tapping **STOP** asks the server for the result, and the reel lands on the matching image or a wrong one.
-Clearing all 3 stages wins a prize and shows a 6-character claim code.
+Players tap **TAP TO PLAY** to start; no login is needed.
+There are 3 stages (**Hair Fall → Damage → Dullness**).
+In each stage, images move fast across a reel, and the player has 10 seconds to tap **STOP**.
+If the reel stops on the matching image, the player moves to the next stage.
+Players who clear all 3 stages win and get a 6-character prize code to show at the counter.
 
-## How it works
+## How winners are picked
 
-```
- Kiosk screens (Chrome/Edge kiosk mode)  ──LAN──►  One Next.js server (this app)
-   full-screen touch UI                             • secure RNG decides each STOP
-                                                    • shared 600-prize counter (atomic)
-                                                    • adaptive daily quota controller
-                                                    • state saved to data/state.json
-```
+Each STOP is a random draw (secure random numbers in the browser), so tap timing doesn't matter.
+The organiser sets the overall **win rate** (default 6%), and each stage uses the cube root of that (6% → about 39.1% per stage).
+Each kiosk also has a **prize limit**. Once it is reached, players who clear all 3 stages see a "prizes all claimed" message instead.
 
-- **Result decided by the server only.** When STOP is tapped, the outcome comes from `crypto` on the server. Tap timing has no effect, and a kiosk cannot fake a win.
-- **Hard cap of 600 prizes.** All kiosks share one counter. Once it reaches 0, a player who clears all 3 stages gets a "prizes all claimed" screen instead of a prize.
-- **Adaptive probability** (default): `p(t) = clamp(Q_rem / N̂_rem, 0, 0.5)` and `p(stage) = p^(1/3)`.
-  - Each day has a quota based on the 10-day forecast, with weekends getting more.
-  - Unused quota rolls over to the next day.
-  - `N̂_rem` mixes the forecast crowd with the live play count, using the venue opening hours.
-- **Fixed mode** keeps a constant per-stage chance instead. The default is 39.1%, which gives about 6% overall.
-- The server also checks the stage order and the 10-second deadline (plus a grace period), so a stale or replayed STOP is rejected.
+The whole game runs in the browser with no server or database.
+Settings and counters are saved on each kiosk, in that browser's local storage.
+To share 600 prizes across several kiosks, give each one part of the total, for example 150 each for 4 kiosks.
 
-## Two ways to host it
+## Staff screen
 
-| | Venue LAN server | Vercel |
-| --- | --- | --- |
-| Where state lives | `data/state.json` on that machine | Upstash Redis |
-| Internet needed at the venue | No | Yes, on every kiosk, all event long |
-| Setup | `npm run kiosk` on one PC | Add Upstash Redis to the Vercel project |
+To open the staff screen, tap the **top-left corner of the game screen 5 times**, or go to `/admin`.
+The default PIN is `1234`.
 
-The app picks the storage on its own: Redis when its environment variables are set, otherwise the local file.
-On Vercel with no Redis, kiosks show "Game paused" and the staff console explains why, rather than handing out prizes from a counter that isn't shared.
+From the staff screen you can:
+- set the win rate and this kiosk's prize limit
+- see plays, winners and prizes left
+- see the list of prize codes
+- reset the counters
 
-### Deploying on Vercel
-
-1. In the Vercel project, open **Storage → Create Database → Upstash (Redis)** and connect it to this project.
-   This sets `KV_REST_API_URL` and `KV_REST_API_TOKEN` for you. `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` also work.
-2. Under **Settings → Environment Variables**, add:
-   - `ADMIN_PIN`: your staff PIN
-   - `EVENT_TIMEZONE`: the venue's time zone, for example `Asia/Colombo`. Vercel servers run on UTC, so without this the event days and opening hours are wrong. You can also change it later in `/admin`.
-3. Redeploy.
-4. Open `/admin` and check that it says **Storage: Upstash Redis**.
-
-The prize cap is enforced inside Redis by one atomic script, so it holds across all of Vercel's server instances.
+To change the PIN, set `NEXT_PUBLIC_ADMIN_PIN` in the Vercel project's environment variables, then redeploy.
 
 ## Run
 
 ```bash
 npm install
-npm run build
-npm run kiosk        # next start on 0.0.0.0:3000 (reachable from other kiosks on the LAN)
+npm run dev          # http://localhost:3000
+npm run build && npm start
 ```
 
-For development: `npm run dev` → http://localhost:3000
+On Vercel it deploys as-is. No extra setup is needed.
 
-### Admin PIN
+## Kiosk setup
 
-The staff console is at `/admin`. To open it from the kiosk screen, tap the **top-left corner 5 times**.
-The default PIN is `1234`. Set your own PIN before the event:
+Open the site full screen in kiosk mode on each device:
 
-```bash
-# PowerShell
-$env:ADMIN_PIN="739215"; npm run kiosk
 ```
-
-The staff console lets you:
-- pause or resume all kiosks
-- switch between adaptive and fixed mode and set the fixed per-stage chance
-- set the event start date and opening hours
-- see plays, stage clears and winners for each day against the quota
-- check prize codes at the counter
-- set this screen's kiosk ID
-- reset all counters (you must type `RESET` first)
-
-## Kiosk setup (each screen)
-
-Point each kiosk browser at the server's LAN address, for example `http://192.168.1.50:3000`.
-
-**Windows (Edge):**
+msedge.exe --kiosk https://your-site.vercel.app --edge-kiosk-type=fullscreen --no-first-run
+chrome.exe --kiosk --noerrdialogs --disable-pinch https://your-site.vercel.app
 ```
-msedge.exe --kiosk http://192.168.1.50:3000 --edge-kiosk-type=fullscreen --no-first-run
-```
-**Chrome:**
-```
-chrome.exe --kiosk --noerrdialogs --disable-pinch --overscroll-history-navigation=0 http://192.168.1.50:3000
-```
-
-The game UI:
-- has zoom and right-click disabled, and blocks text selection and image dragging
-- requests a screen wake lock and full screen on the first tap
-- returns to the attract screen 12 seconds after each result
-- shows a "Please wait" screen and retries if it loses connection to the server
-
-It scales to both portrait (1080×1920) and landscape (1920×1080) screens.
 
 ## Files
 
 | Path | Purpose |
 | --- | --- |
-| `src/lib/engine.ts` | Server engine: RNG, adaptive p, stage checks, venue clock |
-| `src/lib/store.ts` | Storage: file backend (LAN) and Upstash Redis backend (Vercel) |
-| `src/lib/config.ts` | Stages, 10-day forecast, quotas, timings |
-| `src/app/api/*` | `play/start`, `play/stop`, `play/timeout`, `status`, `admin` |
-| `src/components/KioskGame.tsx` | Kiosk UI: attract → 3 stages → result |
-| `src/components/Reel.tsx` | Animated image reel (lands on the image the server picked) |
-| `src/components/AdminPanel.tsx` | Staff console |
-| `data/state.json` | Live counters and winner codes (back this up during the event) |
-
-> In file mode, run **one** server process. The counter is atomic only inside that one process. For anything serverless or multi-instance, use Redis.
+| `src/components/KioskGame.tsx` | Game screens: start → 3 stages → result |
+| `src/components/Reel.tsx` | Fast-moving image reel |
+| `src/components/AdminPanel.tsx` | Staff screen |
+| `src/lib/game.ts` | Random draws, win rate, prize limit, saved counters |
+| `src/lib/config.ts` | Stages, timings, default win rate and prize limit |

@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Reel, { type ReelHandle } from "./Reel";
-import { CATS, RESULT_SECONDS, STAGE_COUNT, STAGE_SECONDS } from "@/lib/config";
-import { api, getKioskId, sfx } from "@/lib/client";
-import type { StopResponse } from "@/lib/types";
+import { CATS, RESULT_SECONDS, STAGE_COUNT, STAGE_SECONDS, type CatKey } from "@/lib/config";
+import { prizesLeft, rand, recordPlay, rollStage, takePrize } from "@/lib/game";
+import { sfx } from "@/lib/sfx";
 
-type Phase = "attract" | "starting" | "playing" | "stopping" | "between" | "result" | "error" | "paused";
+type Phase = "attract" | "playing" | "stopping" | "between" | "result";
 type StageRes = "ok" | "no" | undefined;
 
 interface Outcome {
@@ -15,6 +15,11 @@ interface Outcome {
   title: string;
   detail: string;
   code?: string;
+}
+
+function wrongImage(stage: number): CatKey {
+  const others = CATS.filter((_, i) => i !== stage);
+  return others[Math.floor(rand() * others.length)].key;
 }
 
 export default function KioskGame() {
@@ -25,13 +30,11 @@ export default function KioskGame() {
   const [timeLeft, setTimeLeft] = useState(STAGE_SECONDS);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [countdown, setCountdown] = useState(RESULT_SECONDS);
-  const [prizesLeft, setPrizesLeft] = useState<number | null>(null);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [soldOut, setSoldOut] = useState(false);
   const [stageFlash, setStageFlash] = useState<"won" | "lost" | null>(null);
 
   const reel = useRef<ReelHandle>(null);
   const phaseRef = useRef<Phase>("attract");
-  const playId = useRef<string>("");
   const deadline = useRef(0);
   const lastTick = useRef(99);
 
@@ -40,30 +43,9 @@ export default function KioskGame() {
     setPhase(p);
   }, []);
 
-  /* ---------- status polling (prizes left / paused) ---------- */
-  const refreshStatus = useCallback(async () => {
-    try {
-      const s = await api.status();
-      setPrizesLeft(s.prizesLeft);
-      if (!s.enabled && phaseRef.current === "attract") go("paused");
-      if (s.enabled && (phaseRef.current === "paused" || phaseRef.current === "error")) go("attract");
-    } catch {
-      if (phaseRef.current === "attract") {
-        setErrorMsg("Connecting to game server…");
-        go("error");
-      }
-    }
-  }, [go]);
+  useEffect(() => setSoldOut(prizesLeft() === 0), []);
 
-  useEffect(() => {
-    void refreshStatus();
-    const t = setInterval(() => {
-      if (["attract", "paused", "error"].includes(phaseRef.current)) void refreshStatus();
-    }, 8000);
-    return () => clearInterval(t);
-  }, [refreshStatus]);
-
-  /* ---------- keep the kiosk screen awake ---------- */
+  /* ---------- keep the kiosk screen awake, block right-click menu ---------- */
   useEffect(() => {
     let lock: WakeLockSentinel | null = null;
     const req = async () => {
@@ -83,7 +65,6 @@ export default function KioskGame() {
     };
   }, []);
 
-  /* ---------- finish ---------- */
   const finish = useCallback(
     (o: Outcome) => {
       setOutcome(o);
@@ -91,15 +72,9 @@ export default function KioskGame() {
       go("result");
       if (o.win) sfx.win();
       else sfx.lose();
-      void refreshStatus();
     },
-    [go, refreshStatus],
+    [go],
   );
-
-  const failNetwork = useCallback(() => {
-    setErrorMsg("Connection lost. Please try again in a moment.");
-    go("error");
-  }, [go]);
 
   /* ---------- stage lifecycle ---------- */
   const beginStage = useCallback(
@@ -114,81 +89,64 @@ export default function KioskGame() {
     [go],
   );
 
-  const resolveStop = useCallback(
-    async (res: StopResponse) => {
-      await reel.current?.stopOn(res.landOn);
-      const i = res.stage;
+  /** Lands the reel, then moves on: next stage, win or game over. */
+  const settle = useCallback(
+    async (i: number, win: boolean, timedOut = false) => {
+      go("stopping");
+      await reel.current?.stopOn(win ? CATS[i].key : wrongImage(i));
       setResults((r) => {
         const n = [...r];
-        n[i] = res.win ? "ok" : "no";
+        n[i] = win ? "ok" : "no";
         return n;
       });
-      setStageFlash(res.win ? "won" : "lost");
+      setStageFlash(win ? "won" : "lost");
 
-      if (!res.win) {
-        const title = res.reason === "timeout" || res.reason === "late" ? "Time up!" : "So close!";
-        const detail =
-          res.reason === "timeout" || res.reason === "late"
-            ? `The timer ran out on Stage ${i + 1}.`
-            : `Stage ${i + 1} landed on the wrong image.`;
-        setTimeout(() => finish({ win: false, title, detail }), 900);
-        return;
-      }
-      if (!res.finished) {
-        sfx.clear();
-        go("between");
-        setTimeout(() => {
-          if (phaseRef.current === "between") beginStage(i + 1);
-        }, 1600);
-        return;
-      }
-      if (res.prize) {
-        setTimeout(
-          () =>
-            finish({
-              win: true,
-              title: "WINNER!",
-              detail: "All 3 stages matched. Show this code at the counter to claim your free hair spa treat.",
-              code: res.prize!.code,
-            }),
-          700,
-        );
-      } else {
+      if (!win) {
         setTimeout(
           () =>
             finish({
               win: false,
-              title: "Great play!",
-              detail: "You matched all 3 stages, but today's prizes have all been claimed. Thank you for playing!",
+              title: timedOut ? "Time up!" : "So close!",
+              detail: timedOut ? `The timer ran out on Stage ${i + 1}.` : `Stage ${i + 1} landed on the wrong image.`,
             }),
-          700,
+          900,
         );
+        return;
       }
+      if (i + 1 < STAGE_COUNT) {
+        sfx.clear();
+        go("between");
+        setTimeout(() => phaseRef.current === "between" && beginStage(i + 1), 1600);
+        return;
+      }
+      const code = takePrize();
+      setTimeout(
+        () =>
+          finish(
+            code
+              ? {
+                  win: true,
+                  title: "WINNER!",
+                  detail: "All 3 stages matched. Show this code at the counter to claim your free hair spa treat.",
+                  code,
+                }
+              : {
+                  win: false,
+                  title: "Great play!",
+                  detail: "You matched all 3 stages, but all prizes have been claimed. Thank you for playing!",
+                },
+          ),
+        700,
+      );
     },
-    [beginStage, finish, go],
+    [go, finish, beginStage],
   );
 
-  const onTimeout = useCallback(async () => {
-    go("stopping");
-    try {
-      const res = await api.timeout(playId.current, stage);
-      await resolveStop(res);
-    } catch {
-      failNetwork();
-    }
-  }, [go, stage, resolveStop, failNetwork]);
-
-  const onStop = useCallback(async () => {
+  const onStop = useCallback(() => {
     if (phaseRef.current !== "playing") return;
     sfx.tap();
-    go("stopping");
-    try {
-      const res = await api.stop(playId.current, stage);
-      await resolveStop(res);
-    } catch {
-      failNetwork();
-    }
-  }, [go, stage, resolveStop, failNetwork]);
+    void settle(stage, rollStage());
+  }, [stage, settle]);
 
   /* ---------- stage timer ---------- */
   useEffect(() => {
@@ -201,30 +159,29 @@ export default function KioskGame() {
         lastTick.current = whole;
         sfx.tick();
       }
-      if (left <= 0 && phaseRef.current === "playing") void onTimeout();
+      if (left <= 0 && phaseRef.current === "playing") void settle(stage, false, true);
     }, 100);
     return () => clearInterval(t);
-  }, [phase, onTimeout]);
+  }, [phase, stage, settle]);
 
-  /* ---------- result countdown → back to attract ---------- */
+  /* ---------- result countdown → back to start screen ---------- */
   const toAttract = useCallback(() => {
     setOutcome(null);
     setResults([]);
     setStage(0);
     setStageFlash(null);
+    setSoldOut(prizesLeft() === 0);
     go("attract");
-    void refreshStatus();
-  }, [go, refreshStatus]);
+  }, [go]);
 
   useEffect(() => {
-    if (phase !== "result" && phase !== "error") return;
-    const secs = phase === "error" ? 6 : RESULT_SECONDS;
-    setCountdown(secs);
+    if (phase !== "result") return;
+    setCountdown(RESULT_SECONDS);
     const t = setInterval(() => {
       setCountdown((c) => {
         if (c <= 1) {
           clearInterval(t);
-          if (phaseRef.current === "result" || phaseRef.current === "error") setTimeout(toAttract, 0);
+          setTimeout(() => phaseRef.current === "result" && toAttract(), 0);
           return 0;
         }
         return c - 1;
@@ -234,28 +191,17 @@ export default function KioskGame() {
   }, [phase, toAttract]);
 
   /* ---------- start ---------- */
-  const startGame = useCallback(async () => {
+  const startGame = useCallback(() => {
     if (phaseRef.current !== "attract") return;
     sfx.tap();
-    try {
-      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-    } catch {}
-    go("starting");
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    recordPlay();
     setResults([]);
     setOutcome(null);
-    try {
-      const s = await api.start(getKioskId());
-      playId.current = s.playId;
-      setPrizesLeft(s.prizesLeft);
-      beginStage(0);
-    } catch (e) {
-      const status = (e as { status?: number }).status;
-      if (status === 503) go("paused");
-      else failNetwork();
-    }
-  }, [go, beginStage, failNetwork]);
+    beginStage(0);
+  }, [beginStage]);
 
-  /* ---------- hidden admin hotspot: 5 taps in the top-left corner ---------- */
+  /* ---------- hidden staff screen: 5 taps in the top-left corner ---------- */
   const taps = useRef<number[]>([]);
   const onSecretTap = () => {
     const now = Date.now();
@@ -266,7 +212,7 @@ export default function KioskGame() {
     }
   };
 
-  const inPlay = phase === "playing" || phase === "stopping" || phase === "between" || phase === "starting";
+  const inPlay = phase === "playing" || phase === "stopping" || phase === "between";
 
   return (
     <main className="kiosk relative flex h-dvh w-full flex-col overflow-hidden bg-g800 text-white">
@@ -286,13 +232,7 @@ export default function KioskGame() {
       </header>
 
       <section className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center px-[4vmin] py-[2vmin]">
-        {phase === "attract" && <Attract onStart={startGame} soldOut={prizesLeft === 0} />}
-        {phase === "paused" && (
-          <Notice icon="⏸" title="Game paused" text="This kiosk will be back shortly. Please ask our staff for help." />
-        )}
-        {phase === "error" && (
-          <Notice icon="📡" title="Please wait" text={errorMsg} foot={`Retrying in ${countdown}s`} />
-        )}
+        {phase === "attract" && <Attract onStart={startGame} soldOut={soldOut} />}
 
         {inPlay && (
           <PlayScreen
@@ -444,16 +384,14 @@ function PlayScreen({
   const cat = CATS[stage];
   const border = flash === "won" ? "border-lime" : flash === "lost" ? "border-bad animate-shake" : "border-lime/70";
   const instr =
-    phase === "starting"
-      ? "GET READY…"
-      : phase === "between"
+    phase === "between"
         ? `STAGE ${stage + 1} CLEARED! NEXT STAGE…`
         : `STAGE ${stage + 1} OF ${STAGE_COUNT} · STOP ON ${cat.name}`;
 
   return (
     <div className="flex h-full w-full max-w-[min(100%,110vmin)] flex-col gap-[2vmin]">
       <div className="flex items-center justify-between gap-[2vmin]">
-        <TimerRing left={phase === "starting" ? STAGE_SECONDS : timeLeft} />
+        <TimerRing left={timeLeft} />
         <div
           className={`flex-1 rounded-full border-2 border-lime bg-g900 px-[2.5vmin] py-[1.4vmin] text-center text-[clamp(.85rem,2.4vmin,1.7rem)] font-extrabold tracking-[.08em] ${phase === "between" ? "text-lime" : ""}`}
         >
@@ -461,7 +399,7 @@ function PlayScreen({
         </div>
       </div>
 
-      <Progress results={results} stage={stage} active={phase !== "starting"} />
+      <Progress results={results} stage={stage} active />
 
       <div
         key={stage}
@@ -480,7 +418,7 @@ function PlayScreen({
         </div>
 
         <div className="h-[clamp(8rem,30vmin,24rem)] shrink-0">
-          {phase !== "starting" && <Reel key={stage} ref={reelRef} initial="spin" />}
+          <Reel key={stage} ref={reelRef} initial="spin" />
         </div>
 
         <div className="text-center text-[clamp(.7rem,1.6vmin,1.1rem)] font-bold tracking-[.12em] text-lime">
@@ -554,17 +492,6 @@ function Result({
       >
         {outcome.win ? "DONE" : "PLAY AGAIN"} <span className="opacity-60">({countdown})</span>
       </button>
-    </div>
-  );
-}
-
-function Notice({ icon, title, text, foot }: { icon: string; title: string; text: string; foot?: string }) {
-  return (
-    <div className="flex flex-col items-center gap-[2.5vmin] text-center animate-pop">
-      <div className="text-[clamp(3rem,12vmin,8rem)]">{icon}</div>
-      <h2 className="text-[clamp(2rem,7vmin,5rem)] font-black">{title}</h2>
-      <p className="max-w-[36ch] text-[clamp(1rem,2.8vmin,1.8rem)] text-lime-soft">{text}</p>
-      {foot && <p className="text-[clamp(.8rem,2vmin,1.2rem)] text-lime-soft/70">{foot}</p>}
     </div>
   );
 }
