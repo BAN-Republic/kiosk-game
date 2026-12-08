@@ -26,6 +26,29 @@ Clearing all 3 stages wins a prize and shows a 6-character claim code.
 - **Fixed mode** keeps a constant per-stage chance instead. The default is 39.1%, which gives about 6% overall.
 - The server also checks the stage order and the 10-second deadline (plus a grace period), so a stale or replayed STOP is rejected.
 
+## Two ways to host it
+
+| | Venue LAN server | Vercel |
+| --- | --- | --- |
+| Where state lives | `data/state.json` on that machine | Upstash Redis |
+| Internet needed at the venue | No | Yes, on every kiosk, all event long |
+| Setup | `npm run kiosk` on one PC | Add Upstash Redis to the Vercel project |
+
+The app picks the storage on its own: Redis when its environment variables are set, otherwise the local file.
+On Vercel with no Redis, kiosks show "Game paused" and the staff console explains why, rather than handing out prizes from a counter that isn't shared.
+
+### Deploying on Vercel
+
+1. In the Vercel project, open **Storage → Create Database → Upstash (Redis)** and connect it to this project.
+   This sets `KV_REST_API_URL` and `KV_REST_API_TOKEN` for you. `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` also work.
+2. Under **Settings → Environment Variables**, add:
+   - `ADMIN_PIN`: your staff PIN
+   - `EVENT_TIMEZONE`: the venue's time zone, for example `Asia/Colombo`. Vercel servers run on UTC, so without this the event days and opening hours are wrong. You can also change it later in `/admin`.
+3. Redeploy.
+4. Open `/admin` and check that it says **Storage: Upstash Redis**.
+
+The prize cap is enforced inside Redis by one atomic script, so it holds across all of Vercel's server instances.
+
 ## Run
 
 ```bash
@@ -80,7 +103,8 @@ It scales to both portrait (1080×1920) and landscape (1920×1080) screens.
 
 | Path | Purpose |
 | --- | --- |
-| `src/lib/engine.ts` | Server engine: RNG, adaptive p, prize counter, persistence |
+| `src/lib/engine.ts` | Server engine: RNG, adaptive p, stage checks, venue clock |
+| `src/lib/store.ts` | Storage: file backend (LAN) and Upstash Redis backend (Vercel) |
 | `src/lib/config.ts` | Stages, 10-day forecast, quotas, timings |
 | `src/app/api/*` | `play/start`, `play/stop`, `play/timeout`, `status`, `admin` |
 | `src/components/KioskGame.tsx` | Kiosk UI: attract → 3 stages → result |
@@ -88,4 +112,4 @@ It scales to both portrait (1080×1920) and landscape (1920×1080) screens.
 | `src/components/AdminPanel.tsx` | Staff console |
 | `data/state.json` | Live counters and winner codes (back this up during the event) |
 
-> Run **one** server process. The counter is atomic inside a single Node process, so don't run multiple instances or serverless deployments against the same file.
+> In file mode, run **one** server process. The counter is atomic only inside that one process. For anything serverless or multi-instance, use Redis.

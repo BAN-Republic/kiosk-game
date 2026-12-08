@@ -10,6 +10,7 @@
     "kiosk": "next start -H 0.0.0.0 -p 3000"
   },
   "dependencies": {
+    "@upstash/redis": "^1.41.0",
     "next": "^15.5.29",
     "react": "^19.1.10",
     "react-dom": "^19.1.10",

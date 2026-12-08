@@ -104,6 +104,9 @@ export default function AdminPanel() {
           <div>
             <div className="text-xs font-bold tracking-[.14em] text-lime">STAFF CONSOLE</div>
             <h1 className="text-2xl font-black">Hair Challenge · Kiosk engine</h1>
+            <p className="text-sm text-lime-soft">
+              Storage: {view.storage === "redis" ? "Upstash Redis (shared, cloud)" : "local file on this server"}
+            </p>
           </div>
           <Link href="/" className="rounded-full bg-lime px-5 py-2.5 font-bold text-g900">
             ▶ Back to game
@@ -194,6 +197,13 @@ export default function AdminPanel() {
                   />
                 </Field>
               </div>
+              <Field label={`Venue time zone (IANA name, e.g. Asia/Colombo) · venue time now: ${view.venueNow}`}>
+                <input
+                  value={draft.timeZone}
+                  onChange={(e) => setDraft({ ...draft, timeZone: e.target.value })}
+                  className="w-full rounded-lg border border-line bg-white px-3 py-1.5"
+                />
+              </Field>
               <button
                 onClick={() => void post({ action: "settings", settings: draft }, "Settings saved.")}
                 className="rounded-full bg-g800 px-6 py-2.5 font-bold text-white"
