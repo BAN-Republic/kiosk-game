@@ -1,36 +1,91 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Hair Challenge · Kiosk Game
 
-## Getting Started
+Walk-up kiosk game built from `Hair Challenge Game (2).html`.
+Built with Next.js 15 (App Router), React 19, TypeScript and Tailwind CSS v4.
 
-First, run the development server:
+Each player plays 3 image-reel stages (**Hair Fall → Damage → Dullness**), with 10 seconds per stage.
+Tapping **STOP** asks the server for the result, and the reel lands on the matching image or a wrong one.
+Clearing all 3 stages wins a prize and shows a 6-character claim code.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## How it works
+
+```
+ Kiosk screens (Chrome/Edge kiosk mode)  ──LAN──►  One Next.js server (this app)
+   full-screen touch UI                             • secure RNG decides each STOP
+                                                    • shared 600-prize counter (atomic)
+                                                    • adaptive daily quota controller
+                                                    • state saved to data/state.json
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- **Result decided by the server only.** When STOP is tapped, the outcome comes from `crypto` on the server. Tap timing has no effect, and a kiosk cannot fake a win.
+- **Hard cap of 600 prizes.** All kiosks share one counter. Once it reaches 0, a player who clears all 3 stages gets a "prizes all claimed" screen instead of a prize.
+- **Adaptive probability** (default): `p(t) = clamp(Q_rem / N̂_rem, 0, 0.5)` and `p(stage) = p^(1/3)`.
+  - Each day has a quota based on the 10-day forecast, with weekends getting more.
+  - Unused quota rolls over to the next day.
+  - `N̂_rem` mixes the forecast crowd with the live play count, using the venue opening hours.
+- **Fixed mode** keeps a constant per-stage chance instead. The default is 39.1%, which gives about 6% overall.
+- The server also checks the stage order and the 10-second deadline (plus a grace period), so a stale or replayed STOP is rejected.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Run
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install
+npm run build
+npm run kiosk        # next start on 0.0.0.0:3000 (reachable from other kiosks on the LAN)
+```
 
-## Learn More
+For development: `npm run dev` → http://localhost:3000
 
-To learn more about Next.js, take a look at the following resources:
+### Admin PIN
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+The staff console is at `/admin`. To open it from the kiosk screen, tap the **top-left corner 5 times**.
+The default PIN is `1234`. Set your own PIN before the event:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+# PowerShell
+$env:ADMIN_PIN="739215"; npm run kiosk
+```
 
-## Deploy on Vercel
+The staff console lets you:
+- pause or resume all kiosks
+- switch between adaptive and fixed mode and set the fixed per-stage chance
+- set the event start date and opening hours
+- see plays, stage clears and winners for each day against the quota
+- check prize codes at the counter
+- set this screen's kiosk ID
+- reset all counters (you must type `RESET` first)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Kiosk setup (each screen)
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Point each kiosk browser at the server's LAN address, for example `http://192.168.1.50:3000`.
+
+**Windows (Edge):**
+```
+msedge.exe --kiosk http://192.168.1.50:3000 --edge-kiosk-type=fullscreen --no-first-run
+```
+**Chrome:**
+```
+chrome.exe --kiosk --noerrdialogs --disable-pinch --overscroll-history-navigation=0 http://192.168.1.50:3000
+```
+
+The game UI:
+- has zoom and right-click disabled, and blocks text selection and image dragging
+- requests a screen wake lock and full screen on the first tap
+- returns to the attract screen 12 seconds after each result
+- shows a "Please wait" screen and retries if it loses connection to the server
+
+It scales to both portrait (1080×1920) and landscape (1920×1080) screens.
+
+## Files
+
+| Path | Purpose |
+| --- | --- |
+| `src/lib/engine.ts` | Server engine: RNG, adaptive p, prize counter, persistence |
+| `src/lib/config.ts` | Stages, 10-day forecast, quotas, timings |
+| `src/app/api/*` | `play/start`, `play/stop`, `play/timeout`, `status`, `admin` |
+| `src/components/KioskGame.tsx` | Kiosk UI: attract → 3 stages → result |
+| `src/components/Reel.tsx` | Animated image reel (lands on the image the server picked) |
+| `src/components/AdminPanel.tsx` | Staff console |
+| `data/state.json` | Live counters and winner codes (back this up during the event) |
+
+> Run **one** server process. The counter is atomic inside a single Node process, so don't run multiple instances or serverless deployments against the same file.
