@@ -7,7 +7,7 @@ Players tap **TAP TO PLAY** to start; no login is needed.
 There are 3 stages (**Hair Fall → Damage → Dullness**).
 In each stage, images move fast across a reel, and the player has 10 seconds to tap **STOP**.
 If the reel stops on the matching image, the player moves to the next stage.
-Players who clear all 3 stages win and get a 6-character prize code to show at the counter.
+Players who clear all 3 stages win: the screen says they are eligible for a complimentary hair spa treatment, with fireworks.
 
 ## How winners are picked
 
@@ -27,7 +27,6 @@ The default PIN is `1234`.
 From the staff screen you can:
 - set the win rate and this kiosk's prize limit
 - see plays, winners and prizes left
-- see the list of prize codes
 - reset the counters
 
 To change the PIN, set `NEXT_PUBLIC_ADMIN_PIN` in the Vercel project's environment variables, then redeploy.
