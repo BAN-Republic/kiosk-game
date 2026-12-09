@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Reel, { type ReelHandle } from "./Reel";
-import { CATS, RESULT_SECONDS, STAGE_COUNT, STAGE_SECONDS, type CatKey } from "@/lib/config";
+import { CATS, STAGE_COUNT, STAGE_SECONDS, type CatKey } from "@/lib/config";
 import { prizesLeft, rand, recordPlay, rollStage, takePrize } from "@/lib/game";
 import { sfx } from "@/lib/sfx";
 
@@ -14,7 +14,6 @@ interface Outcome {
   win: boolean;
   title: string;
   detail: string;
-  code?: string;
 }
 
 function wrongImage(stage: number): CatKey {
@@ -29,7 +28,6 @@ export default function KioskGame() {
   const [results, setResults] = useState<StageRes[]>([]);
   const [timeLeft, setTimeLeft] = useState(STAGE_SECONDS);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [countdown, setCountdown] = useState(RESULT_SECONDS);
   const [soldOut, setSoldOut] = useState(false);
   const [stageFlash, setStageFlash] = useState<"won" | "lost" | null>(null);
 
@@ -68,7 +66,6 @@ export default function KioskGame() {
   const finish = useCallback(
     (o: Outcome) => {
       setOutcome(o);
-      setCountdown(RESULT_SECONDS);
       go("result");
       if (o.win) sfx.win();
       else sfx.lose();
@@ -119,16 +116,15 @@ export default function KioskGame() {
         setTimeout(() => phaseRef.current === "between" && beginStage(i + 1), 1600);
         return;
       }
-      const code = takePrize();
+      const won = takePrize();
       setTimeout(
         () =>
           finish(
-            code
+            won
               ? {
                   win: true,
                   title: "WINNER!",
-                  detail: "All 3 stages matched. Show this code at the counter to claim your free hair spa treat.",
-                  code,
+                  detail: "You're eligible for a complimentary hair spa treatment!",
                 }
               : {
                   win: false,
@@ -164,7 +160,7 @@ export default function KioskGame() {
     return () => clearInterval(t);
   }, [phase, stage, settle]);
 
-  /* ---------- result countdown → back to start screen ---------- */
+  /* ---------- HOME button → back to start screen ---------- */
   const toAttract = useCallback(() => {
     setOutcome(null);
     setResults([]);
@@ -173,24 +169,6 @@ export default function KioskGame() {
     setSoldOut(prizesLeft() === 0);
     go("attract");
   }, [go]);
-
-  // Only the winner screen counts down; other results wait for the HOME button.
-  const isWin = outcome?.win ?? false;
-  useEffect(() => {
-    if (phase !== "result" || !isWin) return;
-    setCountdown(RESULT_SECONDS);
-    const t = setInterval(() => {
-      setCountdown((c) => {
-        if (c <= 1) {
-          clearInterval(t);
-          setTimeout(() => phaseRef.current === "result" && toAttract(), 0);
-          return 0;
-        }
-        return c - 1;
-      });
-    }, 1000);
-    return () => clearInterval(t);
-  }, [phase, isWin, toAttract]);
 
   /* ---------- start ---------- */
   const startGame = useCallback(() => {
@@ -249,7 +227,7 @@ export default function KioskGame() {
         )}
 
         {phase === "result" && outcome && (
-          <Result outcome={outcome} results={results} countdown={countdown} onDone={toAttract} />
+          <Result outcome={outcome} results={results} onHome={toAttract} />
         )}
       </section>
     </main>
@@ -455,20 +433,10 @@ function PlayScreen({
   );
 }
 
-function Result({
-  outcome,
-  results,
-  countdown,
-  onDone,
-}: {
-  outcome: Outcome;
-  results: StageRes[];
-  countdown: number;
-  onDone: () => void;
-}) {
+function Result({ outcome, results, onHome }: { outcome: Outcome; results: StageRes[]; onHome: () => void }) {
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-center gap-[3vmin] text-center">
-      {outcome.win && <Confetti />}
+      {outcome.win && <Fireworks />}
       <div className="animate-pop text-[clamp(4rem,16vmin,11rem)] leading-none">{outcome.win ? "🎉" : "💚"}</div>
       <h2
         className={`animate-pop text-[clamp(2.4rem,10vmin,7rem)] font-black leading-none ${outcome.win ? "text-lime" : "text-white"}`}
@@ -477,72 +445,156 @@ function Result({
       </h2>
       <p className="max-w-[36ch] text-[clamp(1rem,3vmin,2rem)] text-lime-soft">{outcome.detail}</p>
 
-      {outcome.code && (
-        <div className="animate-pop rounded-3xl border-4 border-dashed border-lime bg-g900 px-[6vmin] py-[3vmin]">
-          <small className="block text-[clamp(.8rem,2vmin,1.3rem)] font-bold tracking-[.16em] text-lime-soft">
-            YOUR PRIZE CODE
-          </small>
-          <b className="font-mono text-[clamp(2.6rem,10vmin,7rem)] tracking-[.18em] text-lime">{outcome.code}</b>
-        </div>
-      )}
-
       <Progress results={results} stage={-1} active={false} />
 
-      {outcome.win ? (
-        <button
-          onClick={onDone}
-          className="rounded-full bg-lime px-[6vmin] py-[1.8vmin] text-[clamp(1.1rem,3.4vmin,2.4rem)] font-black text-g900"
-        >
-          DONE <span className="opacity-60">({countdown})</span>
-        </button>
-      ) : (
-        <>
-          <p className="animate-pop text-[clamp(1.8rem,6vmin,4.5rem)] font-black text-lime">Thank you!</p>
-          <button
-            onClick={onDone}
-            className="rounded-full bg-lime px-[7vmin] py-[1.8vmin] text-[clamp(1.1rem,3.4vmin,2.4rem)] font-black tracking-wide text-g900"
-          >
-            🏠 HOME
-          </button>
-        </>
-      )}
+      <p className="animate-pop text-[clamp(1.8rem,6vmin,4.5rem)] font-black text-lime">Thank you!</p>
+      <button
+        onClick={onHome}
+        className="rounded-full bg-lime px-[7vmin] py-[1.8vmin] text-[clamp(1.1rem,3.4vmin,2.4rem)] font-black tracking-wide text-g900"
+      >
+        🏠 HOME
+      </button>
     </div>
   );
 }
 
-const CONFETTI_COLORS = ["#A6E22E", "#D9F2B4", "#FFFFFF", "#FFC857", "#3E9B45"];
-function Confetti() {
-  const [pieces] = useState(() =>
-    Array.from({ length: 70 }, (_, i) => ({
-      left: Math.random() * 100,
-      size: 8 + Math.random() * 10,
-      color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-      dur: 2.4 + Math.random() * 2.2,
-      delay: -Math.random() * 4,
-      drift: (Math.random() - 0.5) * 30,
-      round: Math.random() > 0.6,
-    })),
-  );
-  return (
-    <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-      {pieces.map((p, i) => (
-        <span
-          key={i}
-          className="absolute top-0 animate-confetti"
-          style={
-            {
-              left: `${p.left}%`,
-              width: p.size,
-              height: p.size * (p.round ? 1 : 0.45),
-              background: p.color,
-              borderRadius: p.round ? "50%" : 2,
-              "--dur": `${p.dur}s`,
-              "--delay": `${p.delay}s`,
-              "--drift": `${p.drift}vw`,
-            } as React.CSSProperties
-          }
-        />
-      ))}
-    </div>
-  );
+const SPARK_COLORS = ["#FFC857", "#FFB13B", "#FF8A3D", "#FFF1B8", "#A6E22E", "#FFFFFF"];
+
+interface Rocket {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+}
+interface Spark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
+  color: string;
+  size: number;
+}
+
+/** Fireworks: rockets rise from the bottom and burst into falling sparks. */
+function Fireworks() {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+
+    let w = 0;
+    let h = 0;
+    const resize = () => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    window.addEventListener("resize", resize);
+
+    const rockets: Rocket[] = [];
+    const sparks: Spark[] = [];
+    const pick = () => SPARK_COLORS[Math.floor(Math.random() * SPARK_COLORS.length)];
+
+    const launch = () => {
+      const x = w * (0.12 + Math.random() * 0.76);
+      const peak = h * (0.12 + Math.random() * 0.3); // burst height
+      rockets.push({ x, y: h, vx: (Math.random() - 0.5) * 1.5, vy: -Math.sqrt(2 * 0.12 * (h - peak)), color: pick() });
+    };
+
+    const burst = (r: Rocket) => {
+      const n = 70 + Math.floor(Math.random() * 40);
+      const power = Math.min(w, h) / 160;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2 + Math.random() * 0.2;
+        const sp = power * (0.4 + Math.random() * 0.9);
+        const max = 55 + Math.random() * 45;
+        sparks.push({
+          x: r.x,
+          y: r.y,
+          vx: Math.cos(a) * sp,
+          vy: Math.sin(a) * sp,
+          life: max,
+          max,
+          color: Math.random() < 0.7 ? r.color : pick(),
+          size: 1.4 + Math.random() * 1.8,
+        });
+      }
+    };
+
+    let raf = 0;
+    let last = performance.now();
+    let nextLaunch = 0;
+    launch();
+    setTimeout(launch, 250);
+
+    const frame = (t: number) => {
+      const k = Math.min(3, (t - last) / 16.67); // frame-rate independent
+      last = t;
+
+      // Fade the previous frame to leave short glowing trails (keeps the canvas transparent).
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fillStyle = "rgba(0,0,0,0.22)";
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "lighter";
+
+      if (t > nextLaunch) {
+        launch();
+        nextLaunch = t + 450 + Math.random() * 650;
+      }
+
+      for (let i = rockets.length - 1; i >= 0; i--) {
+        const r = rockets[i];
+        r.x += r.vx * k;
+        r.y += r.vy * k;
+        r.vy += 0.12 * k;
+        ctx.fillStyle = r.color;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        if (r.vy >= -0.5) {
+          burst(r);
+          rockets.splice(i, 1);
+        }
+      }
+
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.vx *= Math.pow(0.97, k);
+        s.vy = s.vy * Math.pow(0.97, k) + 0.05 * k;
+        s.x += s.vx * k;
+        s.y += s.vy * k;
+        s.life -= k;
+        if (s.life <= 0) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        const fade = s.life / s.max;
+        ctx.globalAlpha = fade * (0.7 + Math.random() * 0.3); // slight flicker
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.size * (0.5 + fade * 0.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", resize);
+    };
+  }, []);
+
+  return <canvas ref={ref} aria-hidden className="pointer-events-none fixed inset-0 -z-10 h-full w-full" />;
 }

@@ -22,7 +22,6 @@
   --animate-pulse-ring: pulse-ring 1.8s ease-out infinite;
   --animate-shake: shake 0.45s ease both;
   --animate-float: float 3.5s ease-in-out infinite;
-  --animate-confetti: confetti var(--dur, 3s) linear var(--delay, 0s) infinite;
 
   @keyframes pop {
     from { opacity: 0; transform: translateY(18px) scale(0.96); }
@@ -42,10 +41,6 @@
   @keyframes float {
     0%, 100% { transform: translateY(0); }
     50% { transform: translateY(-10px); }
-  }
-  @keyframes confetti {
-    0% { transform: translate3d(0, -10vh, 0) rotate(0deg); opacity: 1; }
-    100% { transform: translate3d(var(--drift, 0), 110vh, 0) rotate(720deg); opacity: 0.9; }
   }
 }
 
