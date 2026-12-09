@@ -174,8 +174,10 @@ export default function KioskGame() {
     go("attract");
   }, [go]);
 
+  // Only the winner screen counts down; other results wait for the HOME button.
+  const isWin = outcome?.win ?? false;
   useEffect(() => {
-    if (phase !== "result") return;
+    if (phase !== "result" || !isWin) return;
     setCountdown(RESULT_SECONDS);
     const t = setInterval(() => {
       setCountdown((c) => {
@@ -188,7 +190,7 @@ export default function KioskGame() {
       });
     }, 1000);
     return () => clearInterval(t);
-  }, [phase, toAttract]);
+  }, [phase, isWin, toAttract]);
 
   /* ---------- start ---------- */
   const startGame = useCallback(() => {
@@ -486,12 +488,24 @@ function Result({
 
       <Progress results={results} stage={-1} active={false} />
 
-      <button
-        onClick={onDone}
-        className="rounded-full bg-lime px-[6vmin] py-[1.8vmin] text-[clamp(1.1rem,3.4vmin,2.4rem)] font-black text-g900"
-      >
-        {outcome.win ? "DONE" : "PLAY AGAIN"} <span className="opacity-60">({countdown})</span>
-      </button>
+      {outcome.win ? (
+        <button
+          onClick={onDone}
+          className="rounded-full bg-lime px-[6vmin] py-[1.8vmin] text-[clamp(1.1rem,3.4vmin,2.4rem)] font-black text-g900"
+        >
+          DONE <span className="opacity-60">({countdown})</span>
+        </button>
+      ) : (
+        <>
+          <p className="animate-pop text-[clamp(1.8rem,6vmin,4.5rem)] font-black text-lime">Thank you!</p>
+          <button
+            onClick={onDone}
+            className="rounded-full bg-lime px-[7vmin] py-[1.8vmin] text-[clamp(1.1rem,3.4vmin,2.4rem)] font-black tracking-wide text-g900"
+          >
+            🏠 HOME
+          </button>
+        </>
+      )}
     </div>
   );
 }
