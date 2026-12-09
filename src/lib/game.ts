@@ -17,7 +17,6 @@ export interface Settings {
 export interface Stats {
   plays: number;
   winners: number;
-  codes: { code: string; at: string }[];
 }
 
 const SETTINGS_KEY = "hairChallenge.settings";
@@ -41,8 +40,8 @@ function write(key: string, value: unknown) {
 export const loadSettings = () =>
   read<Settings>(SETTINGS_KEY, { winRate: DEFAULT_WIN_RATE, prizeLimit: DEFAULT_PRIZE_LIMIT });
 export const saveSettings = (s: Settings) => write(SETTINGS_KEY, s);
-export const loadStats = () => read<Stats>(STATS_KEY, { plays: 0, winners: 0, codes: [] });
-export const resetStats = () => write(STATS_KEY, { plays: 0, winners: 0, codes: [] });
+export const loadStats = () => read<Stats>(STATS_KEY, { plays: 0, winners: 0 });
+export const resetStats = () => write(STATS_KEY, { plays: 0, winners: 0 });
 
 /** Chance to clear one stage, so that 3 stages together give the overall win rate. */
 export const stageChance = (s: Settings) => Math.pow(s.winRate, 1 / STAGE_COUNT);
@@ -72,17 +71,10 @@ export function rollStage(): boolean {
   return rand() < stageChance(loadSettings());
 }
 
-/** Gives a prize if this kiosk still has any. Returns the claim code, or null when sold out. */
-export function takePrize(): string | null {
-  if (prizesLeft() <= 0) return null;
-  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code = "";
-  for (let i = 0; i < 6; i++) code += A[Math.floor(rand() * A.length)];
+/** Counts a winner if this kiosk still has prizes. False when its prize limit is reached. */
+export function takePrize(): boolean {
+  if (prizesLeft() <= 0) return false;
   const st = loadStats();
-  write(STATS_KEY, {
-    plays: st.plays,
-    winners: st.winners + 1,
-    codes: [...st.codes, { code, at: new Date().toISOString() }],
-  });
-  return code;
+  write(STATS_KEY, { plays: st.plays, winners: st.winners + 1 });
+  return true;
 }

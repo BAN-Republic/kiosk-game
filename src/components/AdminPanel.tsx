@@ -118,24 +118,9 @@ export default function AdminPanel() {
           </div>
         </Panel>
 
-        <Panel title="Prize codes (check at the counter)">
-          {stats.codes.length === 0 ? (
-            <p className="text-muted">No winners yet.</p>
-          ) : (
-            <div className="grid gap-2 sm:grid-cols-2">
-              {[...stats.codes].reverse().map((c) => (
-                <div key={c.code + c.at} className="flex items-center justify-between rounded-xl bg-mint px-3 py-2">
-                  <b className="font-mono text-lg tracking-widest text-g800">{c.code}</b>
-                  <span className="text-xs text-muted">{new Date(c.at).toLocaleString()}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Panel>
-
         <Panel title="Reset counters">
           <p className="text-sm text-muted">
-            Clears plays, winners and prize codes on this kiosk. Settings are kept. Type RESET to enable.
+            Clears plays and winners on this kiosk. Settings are kept. Type RESET to enable.
           </p>
           <div className="mt-2 flex gap-2">
             <input
