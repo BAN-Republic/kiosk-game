@@ -5,7 +5,7 @@ Built with Next.js, React, TypeScript and Tailwind CSS.
 
 Players tap **TAP TO PLAY** to start; no login is needed.
 There are 3 stages (**Hair Fall → Damage → Dullness**).
-In each stage, images move fast across a reel, and the player has 10 seconds to tap **STOP**.
+In each stage, images move fast across a reel, and the player has 15 seconds to tap **STOP**.
 If the reel stops on the matching image, the player moves to the next stage.
 Players who clear all 3 stages win: the screen says they are eligible for a complimentary hair spa treatment, with fireworks.
 
