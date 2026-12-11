@@ -13,7 +13,7 @@ export const CATS: Category[] = [
 ];
 
 export const STAGE_COUNT = CATS.length;
-export const STAGE_SECONDS = 10;
+export const STAGE_SECONDS = 15;
 
 /** Defaults the organiser can change on the staff screen. */
 export const DEFAULT_WIN_RATE = 0.06; // 6% of players win (≈39.1% per stage)
